@@ -16,6 +16,7 @@ export const DEFAULT_PARAMS = Object.freeze({
   leftBorderIn: 6, rightBorderIn: 6, bodyWidthIn: 36,
   sareeLenIn: 216, blousePieceIn: 32, // 5.5 m saree + 0.8 m blouse piece
   palluLenIn: 45.6, blendIn: 3, motifAlong: 24,
+  palluRepsAcross: null, // null = auto: always equals motifRepsAcross
   motifRepsAcross: 3, borderHooks: 480, bodyHooks: 1920,
   topGapOn: false,   // optional plain strip above the top border (saree edge)
   topGapCm: 1,
@@ -30,6 +31,24 @@ export const PREVIEW_PX_PER_IN = 6;
 
 const pos = (v, floor = 0) => (Number.isFinite(v) ? Math.max(floor, v) : floor);
 
+// Size of one drawn motif inside a repeat cell. A continuous pattern fills the
+// cell. A single motif is repeated as many whole times along the cell as suits
+// its own proportions, so it stays close to its shape and still leaves no gap.
+export function motifTile(cell, motif) {
+  if (!motif?.single) return { ...cell, n: 1 };
+  const n = Math.max(1, Math.round(cell.w / Math.max(0.01, cell.h * (motif.width / motif.height))));
+  return { w: cell.w / n, h: cell.h, n };
+}
+
+// Pallu repeat cell: its rows follow the body repeats (unless overridden); the
+// columns are the whole number that best keeps the pallu image's proportions.
+export function palluCell(L, motif) {
+  const h = L.field.h / L.pallu.reps;
+  const aspect = motif ? motif.width / motif.height : 1;
+  const cols = Math.max(1, Math.round(L.pallu.len / Math.max(0.01, h * aspect)));
+  return { w: Math.max(0.1, L.pallu.len / cols), h, cols };
+}
+
 // Geometry, in inches, from the loom parameters
 export function computeLayout(p) {
   const top = pos(p.rightBorderIn);
@@ -43,6 +62,9 @@ export function computeLayout(p) {
   const pallu = Math.min(pos(p.palluLenIn), sareeLen);
   const blend = Math.min(pos(p.blendIn), pallu);
   const reps = Math.max(1, Math.round(p.motifRepsAcross || 1));
+
+  const palluAuto = p.palluRepsAcross == null;
+  const palluReps = palluAuto ? reps : Math.max(1, Math.round(p.palluRepsAcross || 1));
 
   // y positions (top → bottom)
   const yTopBorder = topStrip;
@@ -65,7 +87,7 @@ export function computeLayout(p) {
     strips: { top: topStrip, bottom: bottomStrip },
     borders: { top, bottom, yTop: yTopBorder, yBottom: yBottomBorder },
     field: { y: yField, h: body },
-    pallu: { len: pallu, blend, xBlendStart },
+    pallu: { len: pallu, blend, xBlendStart, reps: palluReps, auto: palluAuto },
     body: { x: xBlendStart, len: sareeLen - xBlendStart },
     blouse: { x: xBlouse, len: blouse },
     stripY: { top: 0, bottom: yBottomStrip },
@@ -81,8 +103,10 @@ export function computeLayout(p) {
 }
 
 // Loom specs for the telemetry cards, print sheet and CAD legend
-export function computeSpecs(p) {
+export function computeSpecs(p, motifs = {}) {
   const L = computeLayout(p);
+  const pc = palluCell(L, motifs.pallu);
+  const bodyTile = motifTile({ w: L.repeat.along, h: L.repeat.across }, motifs.body);
   const totalWarpIn = L.borders.top + L.field.h + L.borders.bottom;
   const along = L.repeat.along;
   const borderRepeats = Math.ceil(L.pallu.len / Math.max(0.1, along)) || 0;
@@ -97,17 +121,24 @@ export function computeSpecs(p) {
       perBorder:     p.borderHooks,
       body:          p.bodyHooks,
       perBodyRepeat: Math.round(p.bodyHooks / L.repeat.reps),
+      perPalluRepeat: Math.round(p.bodyHooks / L.pallu.reps),
       total:         2 * p.borderHooks + p.bodyHooks,
     },
     picks: {
       pallu:       Math.round(p.ppi * L.pallu.len),
       blendBand:   Math.round(p.ppi * L.pallu.blend),
       motifRow:    Math.round(p.ppi * (along / 2)),
+      palluRepeat: Math.round(p.ppi * pc.w),
       bodyRepeat:  Math.round(p.ppi * along),
     },
     repeat: {
       across:        L.repeat.across.toFixed(1),
       along:         along.toFixed(1),
+      palluReps:     L.pallu.reps,
+      palluCols:     pc.cols,
+      palluAcross:   pc.h.toFixed(1),
+      palluAlong:    pc.w.toFixed(1),
+      motifsAlong:   bodyTile.n,
       borderRepeats,
       borderStretch: borderRepeats ? (L.pallu.len / (borderRepeats * along)).toFixed(3) : '1.000',
     },

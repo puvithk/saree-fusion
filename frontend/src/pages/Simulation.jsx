@@ -16,6 +16,7 @@ import GeneratingOverlay from '../components/saree/GeneratingOverlay';
 import { generateBatch } from '../utils/generateBatch';
 import { haptic } from '../utils/haptics';
 import { DEFAULT_PARAMS, computeSpecs } from '../utils/sareeLayout';
+import { prepareMotif } from '../utils/singleMotif';
 import { dominantGround } from '../utils/motifGround';
 import { useUsage, usageMessage } from '../utils/usage';
 
@@ -215,6 +216,17 @@ function MotifUploader({ id, label, slot, onChange }) {
           el.src = url;
         }}
       />
+      {id !== 'border' && (
+        <label className="mb-3 block text-xs text-muted">
+          Motif type
+          <select value={slot.motifMode || 'auto'} onChange={e => onChange({ ...slot, motifMode: e.target.value })}
+            className="mt-1 h-10 w-full rounded-xl border border-line bg-surface-2 px-3 text-sm text-fg focus:border-gold focus:outline-none">
+            <option value="auto">Auto{slot.el ? ` (${prepareMotif({ ...slot, motifMode: 'auto' })?.single ? 'single motif' : 'continuous pattern'})` : ''}</option>
+            <option value="single">Single motif</option>
+            <option value="continuous">Continuous pattern</option>
+          </select>
+        </label>
+      )}
       <ScaleInput id={`${id}-scale`} label={label} scale={slot.scale}
         onChange={scale => onChange({ ...slot, scale })} />
       <RotationInput id={`${id}-rot`} label={label} rot={slot.rot}
@@ -312,7 +324,9 @@ export default function Simulation() {
     setZoom(Math.max(0.1, Math.min(1, (box.clientWidth - 4) / w, (box.clientHeight || h) / h)));
   }, [zoom]);
 
-  const specs = useMemo(() => computeSpecs(p), [p]);
+  const specs = useMemo(() => computeSpecs(p, {
+    body: prepareMotif(imgs.body), pallu: prepareMotif(imgs.pallu),
+  }), [p, imgs.body, imgs.pallu]);
 
   // ── After every client-side redraw of the template ──
   const handleDraw = useCallback((canvas) => {
@@ -327,7 +341,7 @@ export default function Simulation() {
     description: assets.description || '',
     assetNames: assets.assetNames || {},
     palette: Object.fromEntries(['body', 'border', 'pallu'].map(k =>
-      [k, { color: imgs[k].color, tint: imgs[k].tint, scale: imgs[k].scale, rot: imgs[k].rot,
+      [k, { color: imgs[k].color, tint: imgs[k].tint, scale: imgs[k].scale, rot: imgs[k].rot, motifMode: imgs[k].motifMode,
         ...(k === 'body' ? { ground: imgs.body.ground, groundAuto: imgs.body.groundAuto } : {}) }])),
     params: p,
   }), [drapeStyle, assets, imgs, p]);
@@ -400,7 +414,6 @@ export default function Simulation() {
   function exportPrint() {
     const canvas = canvasRef.current;
     const dataURL = canvas.toDataURL('image/png');
-    const specs = computeSpecs(p);
     const win = window.open('', '_blank');
     win.document.write(`
       <html><head><title>Saree Layout</title>
@@ -448,6 +461,7 @@ export default function Simulation() {
               <tr><th>Axis</th><th>Value</th></tr>
               <tr><td>Across</td><td>${specs.repeat.across}"</td></tr>
               <tr><td>Along</td><td>${specs.repeat.along}"</td></tr>
+              <tr><td>Pallu repeats</td><td>${specs.repeat.palluReps} × ${specs.repeat.palluCols}</td></tr>
               <tr><td>Border repeats</td><td>${specs.repeat.borderRepeats}</td></tr>
               <tr><td>Border stretch</td><td>${specs.repeat.borderStretch}×</td></tr>
             </table>
@@ -562,7 +576,13 @@ export default function Simulation() {
           </>) },
         { key: 'repeat', label: 'Motif repeat', icon: Repeat, keywords: 'repeats across along height',
           render: () => (<>
-            <NumInput label="Repeats across body" unit="count" value={p.motifRepsAcross} onChange={setParam('motifRepsAcross')} min={1} />
+            <NumInput label="Repeats across body" unit="count" value={p.motifRepsAcross} onChange={setParam('motifRepsAcross')} min={1} max={100} />
+            <Toggle label="Pallu matches body repeats" hint={p.palluRepsAcross == null ? `Auto: ${specs.repeat.palluReps} across` : 'Set manually below'}
+              checked={p.palluRepsAcross == null}
+              onChange={on => setParam('palluRepsAcross')(on ? null : specs.repeat.palluReps)} />
+            {p.palluRepsAcross != null && (
+              <NumInput label="Repeats across pallu" unit="count" value={p.palluRepsAcross} onChange={setParam('palluRepsAcross')} min={1} max={100} />
+            )}
             <NumInput label="Repeat along (motif height)" unit="inches" value={p.motifAlong} onChange={setParam('motifAlong')} min={0.5} step={0.5} />
           </>) },
         { key: 'hooks', label: 'Jacquard hooks', icon: Grid3x3, keywords: 'hooks border body',
@@ -698,12 +718,14 @@ export default function Simulation() {
               ['Right border', specs.warpEnds.rightBorder], ['Total', specs.warpEnds.total]]} />
             <StatCard title="Jacquard hooks" rows={[
               ['Each border', specs.hooks.perBorder], ['Body', specs.hooks.body],
-              ['Per body repeat', specs.hooks.perBodyRepeat], ['Total', specs.hooks.total]]} />
+              ['Per body repeat', specs.hooks.perBodyRepeat], ['Per pallu repeat', specs.hooks.perPalluRepeat], ['Total', specs.hooks.total]]} />
             <StatCard title="Picks" rows={[
               ['Pallu', specs.picks.pallu], ['Blend band', specs.picks.blendBand],
-              ['Motif row', specs.picks.motifRow], ['Body repeat', specs.picks.bodyRepeat]]} />
+              ['Motif row', specs.picks.motifRow], ['Body repeat', specs.picks.bodyRepeat], ['Pallu repeat', specs.picks.palluRepeat]]} />
             <StatCard title="Repeat" rows={[
               ['Across', `${specs.repeat.across}"`], ['Along', `${specs.repeat.along}"`],
+              ['Pallu repeats', `${specs.repeat.palluReps} × ${specs.repeat.palluCols}`],
+              ['Pallu cell', `${specs.repeat.palluAcross}" × ${specs.repeat.palluAlong}"`],
               ['Border repeats', specs.repeat.borderRepeats], ['Border stretch', `${specs.repeat.borderStretch}×`]]} />
           </div>
 

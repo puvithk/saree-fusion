@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { computeLayout, PREVIEW_PX_PER_IN } from '../../utils/sareeLayout';
+import { computeLayout, motifTile, palluCell, PREVIEW_PX_PER_IN } from '../../utils/sareeLayout';
+import { prepareMotif } from '../../utils/singleMotif';
 
 // ─── Flat saree template at true proportions ─────────────────────────────────
 // Pure composition: the source images are only drawn, never modified.
@@ -90,8 +91,8 @@ function quantize(img, res, w, h) {
 
 // Upright tiles repeated along x, edge to edge (continuous, no gaps).
 // - Default (borders): each tile is h × Scale tall, width from the motif's aspect.
-// - opts.cell (body): a fixed repeat cell {w, h} in px (× Scale) that the
-//   motif fills completely, so repeat across/along are exact.
+// - opts.cell (body, pallu): a repeat cell {w, h} in px (× Scale) that the motif
+//   fills completely, so repeats are exact. opts.motif: the prepared image.
 // - opts.res: jacquard resolution (see quantize).
 // - opts.ground: colour laid down first (shows through transparent motif areas).
 // Rotation turns the whole lattice clockwise as one plane (no gaps).
@@ -100,28 +101,20 @@ function tileRow(ctx, slot, x, y, w, h, opts = {}) {
   ctx.beginPath();
   ctx.rect(x, y, w, h);
   ctx.clip();
-  const img = slot.el;
+  const img = opts.motif?.src || slot.el;
   if (img) {
     const s = slot.scale || 1;
     const aspect = img.width / Math.max(1, img.height);
-    // Whole-pixel tiles, each overlapping the next by 1 px: fractional tile
-    // edges anti-alias into visible hairline division lines otherwise
-    let th, tw, dw, dh;
-    if (opts.cell) {
-      th = Math.max(4, Math.round(opts.cell.h * s));
-      tw = Math.max(4, Math.round(opts.cell.w * s));
-      dw = tw; dh = th;
-    } else {
-      th = Math.max(8, Math.round(h * s));
-      tw = Math.max(8, Math.round(th * aspect));
-      dw = tw; dh = th;
-    }
+    // Exact (fractional) steps: rounding the step itself would drift away from
+    // the CAD grid over many repeats. Only the drawn edges are rounded.
+    const th = Math.max(2, (opts.cell ? opts.cell.h : h) * s);
+    const tw = Math.max(2, opts.cell ? opts.cell.w * s : th * aspect);
     // Ground behind the motif (shows through transparent motif areas)
     if (opts.ground) {
       ctx.fillStyle = opts.ground;
       ctx.fillRect(x, y, w, h);
     }
-    const { src, crisp } = quantize(img, opts.res, dw, dh);
+    const { src, crisp } = quantize(img, opts.res, tw, th);
     ctx.imageSmoothingEnabled = !crisp;
     const pad = 1;
     const rad = ((slot.rot || 0) * Math.PI) / 180;
@@ -130,17 +123,25 @@ function tileRow(ctx, slot, x, y, w, h, opts = {}) {
     // the region centre as one woven plane: tiles keep sharing edges, so no
     // holes open between them at any angle. The plane is overscanned by the
     // region's diagonal and clipped to the region.
-    const cx = x + w / 2, cy = y + h / 2;
-    ctx.translate(cx, cy);
-    if (rad) ctx.rotate(rad);
-    const R = rad ? Math.hypot(w, h) / 2 + Math.max(tw, th) : 0;
-    const ax = Math.round(x - cx), ay = Math.round(y - cy);   // lattice anchor
-    const halfW = rad ? R : w / 2, halfH = rad ? R : h / 2;
-    const i0 = Math.floor((-halfW - ax) / tw), i1 = Math.ceil((halfW - ax) / tw);
-    const j0 = Math.floor((-halfH - ay) / th), j1 = Math.ceil((halfH - ay) / th);
-    for (let j = j0; j <= j1; j++) {
-      for (let i = i0; i <= i1; i++) {
-        ctx.drawImage(src, ax + i * tw, ay + j * th, dw + pad, dh + pad);
+    if (!rad) {
+      for (let j = 0; j * th < h; j++) {
+        const y0 = Math.round(y + j * th), y1 = Math.round(y + (j + 1) * th);
+        for (let i = 0; i * tw < w; i++) {
+          const x0 = Math.round(x + i * tw), x1 = Math.round(x + (i + 1) * tw);
+          ctx.drawImage(src, x0, y0, x1 - x0 + pad, y1 - y0 + pad);
+        }
+      }
+    } else {
+      ctx.translate(x + w / 2, y + h / 2);
+      ctx.rotate(rad);
+      // Half-extents of the region seen from the rotated lattice
+      const c = Math.abs(Math.cos(rad)), n = Math.abs(Math.sin(rad));
+      const halfW = (w * c + h * n) / 2, halfH = (w * n + h * c) / 2;
+      const ax = -w / 2, ay = -h / 2;
+      const i0 = Math.floor((-halfW - ax) / tw) - 1, i1 = Math.ceil((halfW - ax) / tw);
+      const j0 = Math.floor((-halfH - ay) / th) - 1, j1 = Math.ceil((halfH - ay) / th);
+      for (let j = j0; j <= j1; j++) {
+        for (let i = i0; i <= i1; i++) ctx.drawImage(src, ax + i * tw, ay + j * th, tw + pad, th + pad);
       }
     }
     ctx.restore(); ctx.save();
@@ -181,46 +182,27 @@ function drawTemplate(canvas, p, imgs) {
   ctx.fillRect(0, 0, H, W);
 
   // 1. Body field between the borders, through the saree and the blouse piece:
-  //    continuous repeat cells, (body width / repeats across) × repeat along,
-  //    the motif filling each cell, woven at body-hook resolution.
+  //    continuous repeat cells, (body width / repeats across) × repeat along.
+  const bodyMotif = prepareMotif(imgs.body);
+  const palluMotif = prepareMotif(imgs.pallu);
+  const toPx = (c) => ({ w: c.w * PX_PER_IN, h: c.h * PX_PER_IN });
   tileRow(ctx, imgs.body, palluH - blendH, fieldY, H - palluH + blendH, fieldW, {
-    cell: { w: L.repeat.along * PX_PER_IN, h: fieldW / L.repeat.reps },
+    cell: toPx(motifTile({ w: L.repeat.along, h: L.repeat.across }, bodyMotif)),
+    motif: bodyMotif,
     res: bodyRes,
-    ground: imgs.body.ground,   // matched to the motif's own ground colour
+    ground: imgs.body.ground || bodyMotif?.ground,
   });
 
-  // 2. Pallu: panel at the left end between the borders, placed once, its
-  //    inner edge cross-fading into the body. Scale zooms it and Rotation
-  //    turns it clockwise.
-  const pTop = fieldY;
-  const pH = fieldW;
+  // 2. Pallu: repeats across follow the body (L.pallu.reps). Same gap-free
+  //    lattice as the body, inner edge cross-fading into it.
   const pw = palluH + blendH;
-  feathered(ctx, 0, pTop, pw, pH, { right: blendH * 2 }, (o) => {
-    const slot = imgs.pallu;
-    o.save();
-    o.beginPath();
-    o.rect(0, pTop, pw, pH);
-    o.clip();
-    if (slot.el) {
-      const s = slot.scale || 1;
-      const { src, crisp } = quantize(slot.el, bodyRes, pw * s, pH * s);
-      o.imageSmoothingEnabled = !crisp;
-      o.translate(pw / 2, pTop + pH / 2);
-      o.rotate(((slot.rot || 0) * Math.PI) / 180);
-      o.scale(s, s);
-      o.drawImage(src, -pw / 2, -pH / 2, pw, pH);
-      o.setTransform(1, 0, 0, 1, 0, -pTop); // back to screen space of this layer
-    } else {
-      o.fillStyle = slot.color;
-      o.fillRect(0, pTop, pw, pH);
-      o.globalAlpha = 0.15;
-      o.fillStyle = '#000';
-      for (let x = 0; x < pw; x += px(4)) o.fillRect(x, pTop, px(1.5), pH);
-      o.globalAlpha = 1;
-    }
-    tintRect(o, 0, pTop, pw, pH, slot.color, slot.tint);
-    o.restore();
-  });
+  feathered(ctx, 0, fieldY, pw, fieldW, { right: blendH * 2 }, (o) =>
+    tileRow(o, imgs.pallu, 0, fieldY, pw, fieldW, {
+      cell: toPx(palluCell(L, palluMotif)),
+      motif: palluMotif,
+      res: bodyRes,
+      ground: palluMotif?.ground || imgs.pallu.color,
+    }));
 
   // 3. Warp borders at border-hook resolution, full length (through the
   //    pallu), each reaching f px into the field and fading there.
